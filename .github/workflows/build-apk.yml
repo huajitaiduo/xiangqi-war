@@ -1,0 +1,132 @@
+
+name: Build Xiangqi War APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '*.zip'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      # 1. 获取仓库文件
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      # 2. 配置 Java 17
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # 3. 配置 Gradle 9.9.4
+      - name: Set up Gradle 9.9.4
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.9.4'
+
+      # 4. 配置 Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      # 5. 安装所需 SDK 组件
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platforms;android-36" \
+                     "build-tools;36.0.0" \
+                     "platform-tools"
+
+      # 6. 检查环境
+      - name: Check build environment
+        run: |
+          java -version
+          gradle --version
+          sdkmanager --list_installed
+
+      # 7. 解压 Android 项目
+      - name: Extract Android project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 1 -type f -iname '*.zip'
+          )
+
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "ERROR: Expected exactly one ZIP file in repository root."
+            echo "Found: ${#ZIP_FILES[@]}"
+            exit 1
+          fi
+
+          mkdir -p android-project
+          unzip -q "${ZIP_FILES[0]}" -d android-project
+
+          SETTINGS_FILE=$(
+            find android-project -type f \
+              -name settings.gradle.kts -print -quit
+          )
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "ERROR: settings.gradle.kts not found."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: Android app module not found."
+            exit 1
+          fi
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+          echo "Android project located at: $PROJECT_DIR"
+
+      # 8. 编译 Debug APK
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace assembleDebug
+        working-directory: ${{ env.PROJECT_DIR }}
+
+      # 9. 检查 APK 是否生成
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "ERROR: APK was not generated."
+            find "$PROJECT_DIR/app/build/outputs" \
+              -maxdepth 5 -type f 2>/dev/null || true
+            exit 1
+          fi
+
+          echo "APK successfully generated."
+          ls -lh "$APK"
+
+          mkdir -p release
+          cp "$APK" release/Xiangqi-War-V1.6-debug.apk
+
+      # 10. 上传 APK
+      - name: Upload APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: Xiangqi-War-V1.6-APK
+          path: release/Xiangqi-War-V1.6-debug.apk
+          if-no-files-found: error
+          retention-days: 30
